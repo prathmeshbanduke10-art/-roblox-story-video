@@ -1,0 +1,71 @@
+name: Render video
+on: workflow_dispatch
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -q project.zip -d studio
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Time captions to the voice and mix the sound
+        working-directory: studio
+        run: |
+          npm ci
+          pip install -r requirements.txt
+          python scripts/align.py projects/cat/narration.wav projects/cat/script.txt projects/cat/words.json
+          npx tsx scripts/build-video.ts projects/cat
+          python projects/cat/english_captions.py
+          mkdir -p public/audio
+          python scripts/mix_audio.py projects/cat/narration.wav projects/cat/words.json public/audio/cat.wav --sounds projects/cat/sounds.json --no-music
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prepared
+          path: |
+            studio/projects/cat/final.json
+            studio/public/audio/cat.wav
+
+  render:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -q project.zip -d studio
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: prepared, path: studio }
+      - name: Render one eighth of the video
+        working-directory: studio
+        run: |
+          npm ci
+          npx remotion browser ensure
+          RANGE=$(node -e 'const n=require("./projects/cat/final.json").shots.shots.reduce((a,s)=>a+s.frames,0),p=${{ matrix.part }};console.log(Math.floor(n*p/8)+"-"+(Math.floor(n*(p+1)/8)-1))')
+          npx remotion render src/index.ts Final part${{ matrix.part }}.mp4 --props=projects/cat/final.json --frames=$RANGE --scale=1.5 --gl=swangle --muted --timeout=180000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part${{ matrix.part }}
+          path: studio/part${{ matrix.part }}.mp4
+
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files }
+      - name: Join the parts and add the sound
+        run: |
+          for i in 0 1 2 3 4 5 6 7; do echo "file 'files/part$i/part$i.mp4'"; done > list.txt
+          WAV=$(find files/prepared -name cat.wav)
+          ffmpeg -f concat -safe 0 -i list.txt -i "$WAV" -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k white-cat.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FINAL-VIDEO
+          path: white-cat.mp4
